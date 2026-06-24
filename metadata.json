@@ -1,0 +1,6 @@
+{
+  "name": "Computational Neuroscience Lab",
+  "description": "An interactive, playable learning playground for computational neuroscience, following Nicky Case's visual modeling principles. Explore integrate-and-fire models, synaptic transmission, central pattern generators, Hebbian learning, and a free-form network sandbox with an AI Brain Companion.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
