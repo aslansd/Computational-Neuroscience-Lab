@@ -1,12 +1,35 @@
-import React, { useState, useEffect, useRef } from "react";
-import { Chapter, Neuron, Synapse, Pulse, Message } from "./types";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { Chapter, Neuron, Synapse, Pulse, Message, StimulusRequest } from "./types";
 import { CHAPTERS } from "./data/chapters";
 import NickyHeader from "./components/NickyHeader";
 import SimulationCanvas from "./components/SimulationCanvas";
-import { 
-  BookOpen, Brain, Send, MessageSquare, HelpCircle, 
-  Sparkles, RotateCcw, X, ArrowRight, Lightbulb, Trophy
+import {
+  BookOpen, Brain, Send, HelpCircle, Sparkles, X, ArrowRight, Lightbulb
 } from "lucide-react";
+
+/**
+ * Renders a very small subset of markdown (**bold**, `code`) safely.
+ * The originals piped model output and user input straight into
+ * dangerouslySetInnerHTML, so any HTML in a message was executed.
+ */
+function renderInlineMarkdown(raw: string): string {
+  const escaped = String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+  return escaped
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/`(.+?)`/g, '<code class="bg-slate-200 px-1 py-0.5 rounded font-mono text-[10px]">$1</code>');
+}
+
+const SANDBOX_NODES = (): Neuron[] => [
+  { id: "s1", name: "Sensory Node", type: "excitatory", x: 200, y: 250, v: 0, threshold: 100, leak: 2, refractoryTimer: 0, refractoryDuration: 15, pacemakerInterval: 0, pacemakerTimer: 0, biasCurrent: 0, lastFired: 0 },
+  { id: "s2", name: "Motor Output", type: "output", x: 500, y: 250, v: 0, threshold: 100, leak: 2, refractoryTimer: 0, refractoryDuration: 15, pacemakerInterval: 0, pacemakerTimer: 0, biasCurrent: 0, lastFired: 0 }
+];
+const SANDBOX_LINKS = (): Synapse[] => [
+  { id: "sl1", from: "s1", to: "s2", weight: 110, delay: 10 }
+];
 
 export default function App() {
   // Navigation & Chapter State
@@ -55,74 +78,35 @@ export default function App() {
       setNeurons(JSON.parse(JSON.stringify(chapter.initialNodes)));
       setSynapses(JSON.parse(JSON.stringify(chapter.initialLinks)));
     } else {
-      // Sandbox initial layout: pre-populate with 2 neurons connected to inspire them
-      const defaultNodes: Neuron[] = [
-        {
-          id: "s1",
-          name: "Sensory Node",
-          type: "excitatory",
-          x: 200,
-          y: 250,
-          v: 0,
-          threshold: 100,
-          leak: 2,
-          refractoryTimer: 0,
-          refractoryDuration: 15,
-          pacemakerInterval: 0,
-          pacemakerTimer: 0,
-          biasCurrent: 0,
-          lastFired: 0
-        },
-        {
-          id: "s2",
-          name: "Motor Output",
-          type: "output",
-          x: 500,
-          y: 250,
-          v: 0,
-          threshold: 100,
-          leak: 2,
-          refractoryTimer: 0,
-          refractoryDuration: 15,
-          pacemakerInterval: 0,
-          pacemakerTimer: 0,
-          biasCurrent: 0,
-          lastFired: 0
-        }
-      ];
-      const defaultLinks: Synapse[] = [
-        {
-          id: "sl1",
-          from: "s1",
-          to: "s2",
-          weight: 75,
-          delay: 10
-        }
-      ];
-      setNeurons(defaultNodes);
-      setSynapses(defaultLinks);
+      setNeurons(SANDBOX_NODES());
+      setSynapses(SANDBOX_LINKS());
     }
   };
 
-  // Chapter Pavlov action triggers
-  const triggerPavlovAction = (action: 'sound' | 'food' | 'pair') => {
-    if (action === 'sound') {
-      // Spike Bell (Sound)
-      setNeurons(prev => prev.map(n => n.id === "sound" ? { ...n, v: n.threshold, lastFired: Date.now() } : n));
-    } else if (action === 'food') {
-      // Spike Meat (Food)
-      setNeurons(prev => prev.map(n => n.id === "food" ? { ...n, v: n.threshold, lastFired: Date.now() } : n));
-    } else if (action === 'pair') {
-      // Spike Bell first, then Meat shortly after to satisfy Hebb's coincidences!
-      // Ring Bell
-      setNeurons(prev => prev.map(n => n.id === "sound" ? { ...n, v: n.threshold, lastFired: Date.now() } : n));
-      
-      // Feed Meat 200ms later (modeling CS-US delay)
-      setTimeout(() => {
-        setNeurons(prev => prev.map(n => n.id === "food" ? { ...n, v: n.threshold, lastFired: Date.now() } : n));
-      }, 250);
+  /**
+   * Manual current injections, drained by the simulation loop.
+   * The old version set v = threshold directly, which never actually fired the
+   * neuron (the tick subtracted the leak before testing threshold), and used a
+   * 250 ms setTimeout for the CS-US gap, so the pairing interval silently
+   * changed when you switched to 2x or 4x speed. Delays are in TICKS now.
+   */
+  const stimulusQueue = useRef<StimulusRequest[]>([]);
+  const CS_US_GAP_TICKS = 4;
+
+  const triggerPavlovAction = (action: "sound" | "food" | "pair") => {
+    setIsPlaying(true);
+    if (action === "sound") stimulusQueue.current.push({ id: "sound", delay: 0 });
+    else if (action === "food") stimulusQueue.current.push({ id: "food", delay: 0 });
+    else {
+      stimulusQueue.current.push({ id: "sound", delay: 0 });
+      stimulusQueue.current.push({ id: "food", delay: CS_US_GAP_TICKS });
     }
   };
+
+  const resetSandbox = useCallback(() => {
+    setNeurons(SANDBOX_NODES());
+    setSynapses(SANDBOX_LINKS());
+  }, []);
 
   // Chat request sender
   const handleSendMessage = async (textToSend?: string) => {
@@ -153,9 +137,14 @@ export default function App() {
           "Content-Type": "application/json"
         },
         body: JSON.stringify({
-          messages: [...messages, userMessage],
+          // Drop the local welcome bubble and any previous client-side error
+          // notices: they are UI artefacts, not real conversation turns, and a
+          // leading assistant turn is not something the model expects.
+          messages: [...messages.filter((m) => m.id !== "welcome" && !m.id.endsWith("-err")), userMessage],
           sandboxState,
-          currentChapter
+          currentChapter: currentChapter
+            ? { id: currentChapter.id, title: currentChapter.title, subtitle: currentChapter.subtitle }
+            : null
         })
       });
 
@@ -185,11 +174,11 @@ export default function App() {
   };
 
   // Handle chapter completion trigger
-  const handleChapterSuccess = () => {
+  const handleChapterSuccess = useCallback(() => {
     if (currentChapter && !completedChapters.includes(currentChapter.id)) {
       setCompletedChapters(prev => [...prev, currentChapter.id]);
     }
-  };
+  }, [currentChapter, completedChapters]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans">
@@ -251,9 +240,13 @@ export default function App() {
                 </div>
 
                 <div className="text-sm text-slate-600 font-medium leading-relaxed border-t border-b border-slate-100 py-4 space-y-3">
-                  {currentChapter.story.split("\n\n").map((para, i) => (
-                    <p key={i} dangerouslySetInnerHTML={{ __html: para.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>') }} />
-                  ))}
+                  {currentChapter.story
+                    .split(/\n\s*\n/)
+                    .map((para) => para.trim())
+                    .filter(Boolean)
+                    .map((para, i) => (
+                      <p key={i} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(para) }} />
+                    ))}
                 </div>
 
                 {/* Specific Training Controls for Pavlov Conditioning */}
@@ -281,7 +274,7 @@ export default function App() {
                       <Sparkles className="w-4 h-4 fill-slate-950" />
                       Pair Bell + Meat Together!
                     </button>
-                    <span className="text-[9px] text-yellow-700 font-semibold text-center italic">Pairs sound with food with a biological 250ms delay!</span>
+                    <span className="text-[9px] text-yellow-700 font-semibold text-center italic">Rings the bell, then delivers the meat {CS_US_GAP_TICKS} ticks later — the CS must come first.</span>
                   </div>
                 )}
 
@@ -289,9 +282,10 @@ export default function App() {
                   <h4 className="text-xs font-black text-indigo-900 uppercase font-mono tracking-wider flex items-center gap-1">
                     <Lightbulb className="w-3.5 h-3.5" /> Your Objective:
                   </h4>
-                  <p className="text-xs font-bold text-slate-700 mt-1 leading-relaxed">
-                    {currentChapter.task}
-                  </p>
+                  <p
+                    className="text-xs font-bold text-slate-700 mt-1 leading-relaxed"
+                    dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(currentChapter.task) }}
+                  />
                 </div>
               </div>
             ) : (
@@ -364,6 +358,8 @@ export default function App() {
               isPlaying={isPlaying}
               setIsPlaying={setIsPlaying}
               onChapterSuccess={handleChapterSuccess}
+              stimulusQueue={stimulusQueue}
+              onResetSandbox={resetSandbox}
             />
           </div>
 
@@ -403,11 +399,7 @@ export default function App() {
                           ? "bg-slate-100 text-slate-800 rounded-tr-none"
                           : "bg-amber-50 text-slate-800 rounded-tl-none"
                       }`}
-                      dangerouslySetInnerHTML={{ 
-                        __html: msg.text
-                          .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-                          .replace(/`(.*?)`/g, '<code class="bg-slate-200 px-1 py-0.5 rounded font-mono text-[10px]">$1</code>')
-                      }}
+                      dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(msg.text) }}
                       />
                       <span className="text-[9px] text-slate-400 mt-1 px-1 font-bold">{msg.timestamp}</span>
                     </div>
@@ -440,7 +432,7 @@ export default function App() {
                       ♻️ Explain Mutual Inhibition
                     </button>
                     <button
-                      onClick={() => handleSendMessage("Tell me about Hebb's rule in computational neuroscience.")}
+                      onClick={() => handleSendMessage("How does spike-timing-dependent plasticity relate to Pavlov's conditioning?")}
                       className="bg-white hover:bg-slate-100 text-slate-800 px-2 py-1 text-[10px] rounded-lg border border-slate-300 font-bold text-left cursor-pointer transition-all"
                     >
                       🐕 Explain Pavlov's conditioning
@@ -497,25 +489,33 @@ export default function App() {
             </div>
 
             <div className="text-sm text-slate-600 space-y-3 leading-relaxed max-h-96 overflow-y-auto">
-              <p>In this lab, you simulate spiking neural networks using the **Leaky Integrate-and-Fire** model, the standard tool used by actual computational neuroscientists.</p>
+              <p>
+                This lab runs a <strong>leaky integrate-and-fire (LIF)</strong> network — the simplest spiking neuron model that
+                still behaves like a neuron. It's a workhorse in computational neuroscience, though richer models
+                (Hodgkin&ndash;Huxley, Izhikevich, AdEx) are used when the shape and biophysics of the spike matter.
+              </p>
+              <p className="text-xs text-slate-500">
+                Voltages are shown in millivolts using textbook values: rest &minus;70&nbsp;mV, threshold &minus;55&nbsp;mV,
+                undershoot &minus;75&nbsp;mV. Time is measured in ticks rather than milliseconds.
+              </p>
               
               <div className="space-y-2 mt-4">
                 <h4 className="font-extrabold text-slate-800 text-xs uppercase font-mono tracking-wider">🔬 The Core Principles:</h4>
                 <ul className="list-disc pl-5 space-y-2 text-xs font-semibold text-slate-700">
-                  <li><strong>Integrate:</strong> Clicking a neuron manually injects current. Synapses deliver charges when incoming pulses arrive.</li>
-                  <li><strong>Fire:</strong> If charge crosses the threshold (100%), the neuron spikes, releasing a pulse along all outbound connections.</li>
-                  <li><strong>Leak:</strong> Potential drains over time. If a neuron isn't continuously stimulated, it resets back to its rest potential.</li>
-                  <li><strong>Refractory:</strong> After a spike, the neuron enters a sleep state (eyes shut, refractory timer active) and is immune to any inputs.</li>
+                  <li><strong>Integrate:</strong> Each tick the cell adds up its injected current plus every synaptic input arriving right then.</li>
+                  <li><strong>Fire:</strong> Cross threshold and it spikes — all-or-nothing — sending a pulse down every outgoing axon after that synapse's delay.</li>
+                  <li><strong>Leak:</strong> Charge drains back toward rest between inputs. This is why two EPSPs only add up if they land close together in time.</li>
+                  <li><strong>Refractory:</strong> Straight after a spike the cell undershoots below rest and enters the <em>absolute</em> refractory period, where no input at all can fire it. Climbing back out, it's in the <em>relative</em> refractory period: still excitable, just harder to push.</li>
                 </ul>
               </div>
 
               <div className="space-y-2 mt-4">
                 <h4 className="font-extrabold text-slate-800 text-xs uppercase font-mono tracking-wider">🛠️ How to interact:</h4>
                 <ul className="list-disc pl-5 space-y-2 text-xs font-semibold text-slate-700">
-                  <li><strong>Reposition:</strong> Make sure "Pointer/Drag" tool is active, then hold and drag any neuron.</li>
-                  <li><strong>Connect:</strong> Select "Add Synapse (A→B)" tool. Click sender neuron, then click receiver neuron.</li>
-                  <li><strong>Adjust:</strong> Click on any neuron or connection. Tweak their parameters in the Inspector Panel on the right!</li>
-                  <li><strong>Learn:</strong> Play through Chapter 1 to 4 to see these biological loops in action!</li>
+                  <li><strong>Reposition:</strong> With "Pointer / Drag" active, hold and drag any neuron.</li>
+                  <li><strong>Connect:</strong> Pick "Add synapse (A→B)", click the sender, then click the receiver.</li>
+                  <li><strong>Adjust:</strong> Click a neuron or a connection to open it in the Inspector.</li>
+                  <li><strong>Stimulate:</strong> Select a neuron and press <strong>STIMULATE</strong> to inject a current pulse and force one spike.</li>
                 </ul>
               </div>
             </div>

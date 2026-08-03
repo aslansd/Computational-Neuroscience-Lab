@@ -6,15 +6,26 @@ export interface Neuron {
   type: NeuronType;
   x: number;
   y: number;
-  v: number;               // Current membrane potential (0 to 100)
-  threshold: number;       // Trigger threshold (usually 100)
-  leak: number;            // Leak rate (amount subtracted per tick, e.g., 2)
-  refractoryTimer: number; // Remaining ticks of refractory state
-  refractoryDuration: number; // Length of refractory state in ticks (e.g. 15)
-  pacemakerInterval: number;  // For pacemakers, how many ticks between spontaneous fires
-  pacemakerTimer: number;     // Remaining ticks until pacemaker fires
-  biasCurrent: number;     // Continuous injection current per tick
-  lastFired: number;       // Timestamp of last fire (for animation effects)
+  /**
+   * Membrane potential in abstract units where 0 = the RESTING potential
+   * (about -70 mV in a real cell) and `threshold` = the firing threshold
+   * (about -55 mV). Goes negative after a spike: that is the
+   * after-hyperpolarisation. Use toMv() in neuro.ts to display it honestly.
+   */
+  v: number;
+  threshold: number;          // Firing threshold, in the same units as v
+  leak: number;               // Charge lost per tick, pulling v back toward rest
+  refractoryTimer: number;    // Ticks left in the ABSOLUTE refractory period
+  refractoryDuration: number; // Length of the absolute refractory period, in ticks
+  pacemakerInterval: number;  // Pacemakers only: ticks between spontaneous spikes
+  pacemakerTimer: number;     // Pacemakers only: ticks until the next spike
+  biasCurrent: number;        // Steady injected current, added every tick
+  /**
+   * Simulation TICK of the most recent spike; 0 means "never fired".
+   * This used to hold Date.now(), which made spike animations drift out of
+   * step with the simulation at 2x and 4x speed.
+   */
+  lastFired: number;
 }
 
 export interface Synapse {
@@ -23,6 +34,12 @@ export interface Synapse {
   to: string;              // Destination neuron ID
   weight: number;          // Input current when spike arrives (positive or negative)
   delay: number;           // Transmission delay in ticks (default 5)
+}
+
+/** A manual current injection, fired `delay` ticks from when it was queued. */
+export interface StimulusRequest {
+  id: string;
+  delay: number;
 }
 
 export interface Pulse {
