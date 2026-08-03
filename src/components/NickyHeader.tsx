@@ -1,4 +1,3 @@
-import React from "react";
 import { Brain, Sparkles, HelpCircle } from "lucide-react";
 
 interface NickyHeaderProps {
